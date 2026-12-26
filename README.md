@@ -6,9 +6,10 @@ Auction resolution engine in Rust — English (ascending), Dutch (descending), s
 
 - **Four auction types**: English (ascending open-cry), Dutch (descending, first bidder wins), sealed-bid (first-price), and Vickrey (second-price, incentive-compatible)
 - **Bid evaluation**: score, rank, and filter bids with configurable criteria
+- **Ties**: the first bid placed wins
 - **Resource allocation**: single-winner, proportional, and fixed-bundle allocation strategies
 - **Auction history**: append-only log with leaderboard, revenue tracking, and settlement records
-- **Reserve prices**: filter bids below minimum threshold
+- **Reserve prices**: nothing is sold below the reserve, in any of the four types. A Vickrey winner pays the second price or the reserve, whichever is higher
 - **Full lifecycle**: Pending → Open → Closed → Settled with state machine enforcement
 
 ## Quick Start
@@ -28,7 +29,7 @@ auction.close().unwrap();
 let result = auction.settle().unwrap();
 
 assert_eq!(result.winner.as_deref(), Some("bob"));   // highest bidder wins
-assert_eq!(result.winning_amount, 100.0);             // pays second price (alice's bid)
+assert_eq!(result.winning_amount, 120.0);             // pays second price (carol's bid)
 ```
 
 ```rust
@@ -38,8 +39,12 @@ let mut dutch = Auction::new(AuctionType::Dutch)
     .with_decrement(10.0);
 dutch.open().unwrap();
 
-// Price drops each round until someone bids
-dutch.place_bid(Bid::new("buyer", 160.0)).unwrap();  // wins at current price
+// The price drops until someone meets it
+for _ in 0..4 {
+    dutch.dutch_decrement().unwrap();
+}
+assert!(dutch.place_bid(Bid::new("low", 150.0)).is_err()); // below the price
+dutch.place_bid(Bid::new("buyer", 160.0)).unwrap();        // pays 160
 ```
 
 ## API Reference
@@ -57,8 +62,9 @@ impl Auction {
     pub fn close(&mut self) -> Result<(), String>;
     pub fn settle(&mut self) -> Result<AuctionResult, String>;
     pub fn bid_count(&self) -> usize;
-    pub fn current_price(&self) -> f64;
+    pub fn dutch_decrement(&mut self) -> Result<f64, String>;
 }
+// The current price is the public field `current_price`.
 ```
 
 ### AuctionType / AuctionState / AuctionResult
@@ -74,6 +80,7 @@ pub struct AuctionResult {
     pub winning_amount: f64,
     pub clearing_price: f64,
     pub bids_evaluated: usize,
+    pub settled_at: Option<f64>, // seconds since 1970
 }
 ```
 
@@ -84,6 +91,7 @@ pub struct Bid {
     pub bidder: String,
     pub amount: f64,
     pub timestamp: f64,
+    // also: auction_id, id, metadata, revoked
 }
 
 impl Bid {
@@ -99,24 +107,31 @@ impl Bid {
 // AuctionHistory: append-only log with leaderboard and revenue
 ```
 
+`ScoreStrategy::Recency` ranks the earliest bid first.
+
 ## How It Fits
 
-Part of the [SuperInstance OpenConstruct](https://github.com/SuperInstance/OpenConstruct) ecosystem. Used by:
-
-- **agent-dna-rs** — genetic strategies for auction bidding
-- **ab-testing-rs** — statistical evaluation of auction outcomes
-- **caching-service-rs** — cache auction results for quick lookup
+Part of the [SuperInstance OpenConstruct](https://github.com/SuperInstance/OpenConstruct) ecosystem.
 
 ## Testing
 
-**25 tests** covering all four auction types, reserve price filtering, bid evaluation, resource allocation strategies, history tracking, and state machine transitions (opening/closing/settling in wrong order).
+Tests cover the four auction types, reserve prices, evaluation, allocation, history and state changes. The auction rules are also checked against a plain restatement of them on random bids.
 
-## Installation
+## Install
 
 ```toml
 # Cargo.toml
 [dependencies]
-bid-engine = { git = "https://github.com/SuperInstance/bid-engine-rs" }
+bid-engine = "0.2"
 ```
 
 Requires Rust 2021 edition. Depends on `serde` and `serde_json` for serializable types.
+
+## Version history
+
+- **0.2.0**: reserve prices and Dutch prices are now enforced; ties go to the first bid. See CHANGELOG.md.
+- **0.1.0**: first release. See crates.io.
+
+## License
+
+MIT

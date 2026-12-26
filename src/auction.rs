@@ -95,6 +95,19 @@ impl Auction {
         if self.state != AuctionState::Pending {
             return Err(format!("Cannot open auction in state {:?}", self.state));
         }
+        let usable = |x: f64| x.is_finite() && x >= 0.0;
+        if !usable(self.reserve_price) || !usable(self.starting_price) {
+            return Err("Prices must be finite and not negative".into());
+        }
+        if self.auction_type == AuctionType::Dutch {
+            if self.starting_price <= 0.0 {
+                return Err("Dutch auction needs a starting price above zero".into());
+            }
+            if !(usable(self.decrement_step) && self.decrement_step > 0.0) {
+                return Err("Dutch decrement must be above zero".into());
+            }
+        }
+        self.current_price = self.starting_price;
         self.state = AuctionState::Open;
         Ok(())
     }
@@ -110,6 +123,12 @@ impl Auction {
 
         match self.auction_type {
             AuctionType::English => {
+                if self.current_highest.is_none() && bid.amount < self.starting_price {
+                    return Err(format!(
+                        "English: bid {} is below the starting price {}",
+                        bid.amount, self.starting_price
+                    ));
+                }
                 if let Some(ref highest) = self.current_highest {
                     if bid.amount <= highest.amount {
                         return Err(format!(
@@ -126,6 +145,12 @@ impl Auction {
                 if !self.bids.is_empty() {
                     return Err("Dutch auction: already claimed".into());
                 }
+                if self.current_price <= 0.0 || bid.amount < self.current_price {
+                    return Err(format!(
+                        "Dutch: bid {} does not meet the current price {}",
+                        bid.amount, self.current_price
+                    ));
+                }
                 self.current_highest = Some(bid.clone());
                 self.bids.push(bid);
             }
@@ -139,6 +164,9 @@ impl Auction {
     pub fn dutch_decrement(&mut self) -> Result<f64, String> {
         if self.auction_type != AuctionType::Dutch {
             return Err("Not a Dutch auction".into());
+        }
+        if self.state != AuctionState::Open {
+            return Err(format!("Cannot decrement in state {:?}", self.state));
         }
         if !self.bids.is_empty() {
             return Err("Dutch auction already has a winning bid".into());
@@ -160,76 +188,49 @@ impl Auction {
             return Err(format!("Cannot settle in state {:?}", self.state));
         }
 
+        // Bids that reach the reserve, in the order they were placed. A Dutch
+        // sale is at the announced price, so that is what must reach it.
+        let dutch = self.auction_type == AuctionType::Dutch;
         let valid: Vec<&Bid> = self.bids.iter().filter(|b| b.is_valid()).collect();
+        let eligible: Vec<&Bid> = valid
+            .iter()
+            .copied()
+            .filter(|b| {
+                let offer = if dutch { self.current_price } else { b.amount };
+                offer >= self.reserve_price
+            })
+            .collect();
 
-        let result = if valid.is_empty() {
-            AuctionResult {
-                auction_id: self.id.clone(),
-                auction_type: self.auction_type,
-                winner: None,
-                winning_amount: 0.0,
-                clearing_price: 0.0,
-                bids_evaluated: 0,
-                settled_at: None,
+        // Highest bid; among equals, the first placed.
+        let mut best: Option<usize> = None;
+        for (i, bid) in eligible.iter().enumerate() {
+            if best.is_none_or(|j| bid.amount > eligible[j].amount) {
+                best = Some(i);
             }
-        } else {
-            match self.auction_type {
-                AuctionType::English | AuctionType::Dutch => {
-                    let best = valid
-                        .iter()
-                        .max_by(|a, b| a.amount.partial_cmp(&b.amount).unwrap())
-                        .unwrap();
-                    AuctionResult {
-                        auction_id: self.id.clone(),
-                        auction_type: self.auction_type,
-                        winner: Some(best.bidder.clone()),
-                        winning_amount: best.amount,
-                        clearing_price: best.amount,
-                        bids_evaluated: valid.len(),
-                        settled_at: None,
-                    }
-                }
-                AuctionType::Sealed => {
-                    let best = valid
-                        .iter()
-                        .max_by(|a, b| a.amount.partial_cmp(&b.amount).unwrap())
-                        .unwrap();
-                    let (winner, price) = if best.amount >= self.reserve_price {
-                        (Some(best.bidder.clone()), best.amount)
-                    } else {
-                        (None, 0.0)
-                    };
-                    AuctionResult {
-                        auction_id: self.id.clone(),
-                        auction_type: self.auction_type,
-                        winner,
-                        winning_amount: price,
-                        clearing_price: price,
-                        bids_evaluated: valid.len(),
-                        settled_at: None,
-                    }
-                }
-                AuctionType::Vickrey => {
-                    let mut sorted: Vec<&&Bid> = valid.iter().collect();
-                    sorted.sort_by(|a, b| b.amount.partial_cmp(&a.amount).unwrap());
-                    let best = sorted[0];
-                    let second_price = if sorted.len() > 1 {
-                        sorted[1].amount
-                    } else {
-                        self.reserve_price
-                    };
-                    let payment = second_price.max(self.reserve_price);
-                    AuctionResult {
-                        auction_id: self.id.clone(),
-                        auction_type: self.auction_type,
-                        winner: Some(best.bidder.clone()),
-                        winning_amount: payment,
-                        clearing_price: payment,
-                        bids_evaluated: valid.len(),
-                        settled_at: None,
-                    }
-                }
-            }
+        }
+
+        let price = best.map(|i| match self.auction_type {
+            AuctionType::English | AuctionType::Sealed => eligible[i].amount,
+            AuctionType::Dutch => self.current_price,
+            AuctionType::Vickrey => eligible
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, b)| b.amount)
+                .fold(self.reserve_price, f64::max),
+        });
+
+        let result = AuctionResult {
+            auction_id: self.id.clone(),
+            auction_type: self.auction_type,
+            winner: best.map(|i| eligible[i].bidder.clone()),
+            winning_amount: price.unwrap_or(0.0),
+            clearing_price: price.unwrap_or(0.0),
+            bids_evaluated: valid.len(),
+            settled_at: std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs_f64()),
         };
 
         self.state = AuctionState::Settled;

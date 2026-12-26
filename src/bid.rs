@@ -51,7 +51,7 @@ impl Bid {
     }
 
     pub fn is_valid(&self) -> bool {
-        !self.revoked && self.amount > 0.0
+        !self.revoked && self.amount.is_finite() && self.amount > 0.0
     }
 
     pub fn revoke(&mut self) {

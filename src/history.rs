@@ -72,10 +72,16 @@ impl AuctionHistory {
     }
 
     pub fn average_clearing_price(&self) -> f64 {
-        if self.records.is_empty() {
+        let sold: Vec<f64> = self
+            .records
+            .iter()
+            .filter(|r| r.winner.is_some())
+            .map(|r| r.clearing_price)
+            .collect();
+        if sold.is_empty() {
             return 0.0;
         }
-        self.records.iter().map(|r| r.clearing_price).sum::<f64>() / self.records.len() as f64
+        sold.iter().sum::<f64>() / sold.len() as f64
     }
 
     /// Top bidders by wins: (bidder, wins, total_spent).
@@ -92,7 +98,7 @@ impl AuctionHistory {
             .into_iter()
             .map(|(k, (wins, spent))| (k, wins, spent))
             .collect();
-        board.sort_by_key(|b| std::cmp::Reverse(b.1));
+        board.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         board.truncate(limit);
         board
     }

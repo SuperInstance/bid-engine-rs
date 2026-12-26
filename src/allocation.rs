@@ -41,6 +41,10 @@ impl ResourceAllocator {
         }
     }
 
+    fn has_resources(&self) -> bool {
+        self.total_resources.is_finite() && self.total_resources >= 0.0
+    }
+
     /// Give entire resource pool to auction winner.
     pub fn allocate_single_winner(&self, result: &AuctionResult) -> AllocationResult {
         match result.winner {
@@ -72,7 +76,7 @@ impl ResourceAllocator {
             };
         }
         let total_bid: f64 = valid.iter().map(|b| b.amount).sum();
-        if total_bid <= 0.0 {
+        if !(total_bid.is_finite() && total_bid > 0.0 && self.has_resources()) {
             return AllocationResult {
                 allocations: Vec::new(),
                 unallocated_bidders: Vec::new(),
@@ -100,6 +104,13 @@ impl ResourceAllocator {
     /// Give each winner a fixed-size bundle.
     pub fn allocate_fixed_bundle(&self, bids: &[Bid], bundle_size: f64) -> AllocationResult {
         let valid: Vec<&Bid> = bids.iter().filter(|b| b.is_valid()).collect();
+        if !(bundle_size.is_finite() && bundle_size > 0.0 && self.has_resources()) {
+            return AllocationResult {
+                allocations: Vec::new(),
+                unallocated_bidders: valid.iter().map(|b| b.bidder.clone()).collect(),
+                total_allocated: 0.0,
+            };
+        }
         let mut remaining = self.total_resources;
         let mut allocations = Vec::new();
         let mut unallocated = Vec::new();
